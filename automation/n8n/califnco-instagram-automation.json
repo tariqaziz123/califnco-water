@@ -1,0 +1,252 @@
+{
+  "name": "Califnco Daily Instagram Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "73d516b0-fd5a-4fca-a052-5f91e5576aab",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": " https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "YOUR_API_KEY_HERE"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "\n{\n  \"contents\": [\n    {\n      \"parts\": [\n        {\n          \"text\": \"You are the Instagram marketing assistant for Califnco, a water purifier and water solutions brand. Create one engaging Instagram post promoting a water purifier, water dispenser, pump, filter, or spare part. Return valid JSON only with three fields: image_prompt, caption, hashtags. Make image_prompt detailed and photorealistic, suitable for a premium product advertisement. Make caption engaging and concise. Provide 8-12 relevant hashtags. Do not invent product specifications, prices, or certifications.\"\n        }\n      ]\n    }\n  ],\n  \"generationConfig\": {\n    \"temperature\": 0.8,\n    \"responseMimeType\": \"application/json\"\n  }\n}\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "3c3833a3-e652-4c2c-8045-181f5f0287d2",
+      "name": "HTTP Request",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "url": "=\n{{ 'https://gen.pollinations.ai/image/' + encodeURIComponent(JSON.parse($node[\"HTTP Request\"].json.candidates[0].content.parts[0].text).image_prompt) + '?model=black-forest-labs/flux.1-schnell&width=1024&height=1024' }}\n",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_KEY"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        0
+      ],
+      "id": "225ea1eb-4b8d-49aa-8f89-e98adea516b2",
+      "name": "Generate Instagram Image"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v26.0/17841471302644689/media",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "image_url",
+              "value": "={{ $node[\"Upload to Cloudinary\"].json.secure_url }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ JSON.parse($node[\"HTTP Request\"].json.candidates[0].content.parts[0].text).caption + '\\n\\n' + JSON.parse($node[\"HTTP Request\"].json.candidates[0].content.parts[0].text).hashtags.join(' ') }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        896,
+        0
+      ],
+      "id": "562b4927-065e-47fa-b405-62908099832c",
+      "name": "Publish to Instagram",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "EMZQjiCYq9GgZcgV",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cloudinary.com/v1_1/dww2bo4x/image/upload",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "upload_preset",
+              "value": "califnco_n8n"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        0
+      ],
+      "id": "def69eec-e19a-41fc-b0e3-4eb5f14e7d55",
+      "name": "Upload to Cloudinary"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v26.0/17841471302644689/media_publish",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "creation_id",
+              "value": "={{ $node[\"Publish to Instagram\"].json.id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1024,
+        0
+      ],
+      "id": "d6ebb787-6271-47a9-aa47-afa8cfd3674f",
+      "name": "Instagram Media",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "EMZQjiCYq9GgZcgV",
+          "name": "Header Auth account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Generate Instagram Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Instagram Image": {
+      "main": [
+        [
+          {
+            "node": "Upload to Cloudinary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to Cloudinary": {
+      "main": [
+        [
+          {
+            "node": "Publish to Instagram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish to Instagram": {
+      "main": [
+        [
+          {
+            "node": "Instagram Media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "f848d87d-a1dc-45cc-9412-2f1a558b4ea8",
+  "meta": {
+    "instanceId": "17463eddd4b36b554ea2389ab867eb68fd5e91a2963f2812de85f80d5b4d79b2"
+  },
+  "nodeGroups": [],
+  "id": "cILSTjxrGEVLIjXi",
+  "tags": []
+}
