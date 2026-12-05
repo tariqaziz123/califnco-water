@@ -98,6 +98,20 @@ export async function POST(request: Request) {
 
     const payment = await razorpay.payments.fetch(razorpay_payment_id);
 
+    const expectedAmount = Math.round(Number(order.totalAmount) * 100);
+
+    if (
+      payment.order_id !== razorpay_order_id ||
+      payment.status !== "captured" ||
+      payment.amount !== expectedAmount ||
+      payment.currency !== "INR"
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Payment verification failed." },
+        { status: 400 }
+      );
+    }
+
     if (
       payment.order_id !== razorpay_order_id ||
       payment.status !== "captured"
