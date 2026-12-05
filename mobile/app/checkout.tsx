@@ -13,10 +13,34 @@ import { useRouter } from "expo-router";
 import { useCartStore } from "../src/store/cartStore";
 import { addDoc, collection, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "../src/lib/firebase";
+import RazorpayCheckout from "react-native-razorpay";
+
+const API_URL = process.env.EXPO_PUBLIC_ADMIN_API_URL;
+
+async function parseApiResponse(response: Response, endpoint: string) {
+  const text = await response.text();
+
+  let data: any = {};
+
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(
+      `${endpoint}: Invalid response (HTTP ${response.status}): ${text.slice(0, 300) || "Empty response"}`
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      data.error || `${endpoint} failed (HTTP ${response.status})`
+    );
+  }
+
+  return data;
+}
 
 export default function CheckoutScreen() {
   const router = useRouter();
-
   const items = useCartStore((state) => state.items);
 
   const [name, setName] = useState("");
@@ -27,107 +51,226 @@ export default function CheckoutScreen() {
   const [placingOrder, setPlacingOrder] = useState(false);
 
   const totalAmount = items.reduce(
-    (sum, item) =>
-      sum + item.product.retailPrice * item.quantity,
+    (sum, item) => sum + item.product.retailPrice * item.quantity,
     0
   );
 
+  const validateCheckout = () => {
+    if (
+      !name.trim() ||
+      !phone.trim() ||
+      !address.trim() ||
+      !city.trim() ||
+      !pincode.trim()
+    ) {
+      Alert.alert("Missing details", "Please complete all delivery fields.");
+      return false;
+    }
+
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      Alert.alert("Invalid phone", "Enter a valid 10-digit mobile number.");
+      return false;
+    }
+
+    if (!/^\d{6}$/.test(pincode)) {
+      Alert.alert("Invalid PIN code", "Enter a valid 6-digit PIN code.");
+      return false;
+    }
+
+    if (items.length === 0) {
+      Alert.alert("Empty cart", "Please add products first.");
+      return false;
+    }
+
+    if (!auth.currentUser) {
+      Alert.alert("Login required", "Please sign in before placing an order.");
+      return false;
+    }
+
+    const insufficientStock = items.find(
+      (item) =>
+        item.quantity <= 0 ||
+        item.quantity > item.product.stock
+    );
+
+    if (insufficientStock) {
+      Alert.alert(
+        "Stock unavailable",
+        `${insufficientStock.product.name} has insufficient stock.`
+      );
+      return false;
+    }
+
+    return true;
+  };
+
+  // Existing Cash on Delivery flow
   const handleContinue = async () => {
-  if (!name.trim() || !phone.trim() || !address.trim() ||
-      !city.trim() || !pincode.trim()) {
-    Alert.alert("Missing details", "Please complete all delivery fields.");
-    return;
-  }
+    if (!validateCheckout()) return;
 
-  if (!/^[6-9]\d{9}$/.test(phone)) {
-    Alert.alert("Invalid phone", "Enter a valid 10-digit mobile number.");
-    return;
-  }
+    try {
+      setPlacingOrder(true);
 
-  if (!/^\d{6}$/.test(pincode)) {
-    Alert.alert("Invalid PIN code", "Enter a valid 6-digit PIN code.");
-    return;
-  }
+      const orderItems = items.map((item) => ({
+        productId: item.product.id,
+        productName: item.product.name,
+        sku: item.product.sku,
+        quantity: item.quantity,
+        unitPrice: item.product.retailPrice,
+        subtotal: item.product.retailPrice * item.quantity,
+      }));
 
-  if (items.length === 0) {
-    Alert.alert("Empty cart", "Please add products first.");
-    return;
-  }
+      const order = {
+        userId: auth.currentUser!.uid,
+        customerName: name.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        city: city.trim(),
+        pincode: pincode.trim(),
+        items: orderItems,
+        totalAmount,
+        orderStatus: "placed",
+        paymentMethod: "Cash on Delivery",
+        paymentStatus: "pending",
+        createdAt: serverTimestamp(),
+      };
 
-  if (!auth.currentUser) {
-    Alert.alert("Login required", "Please sign in before placing an order.");
-    return;
-  }
+      const orderRef = await addDoc(collection(db, "orders"), order);
 
-  const insufficientStock = items.find(
-    (item) =>
-      item.quantity <= 0 ||
-      item.quantity > item.product.stock
-  );
+      useCartStore.getState().clearCart();
 
-  if (insufficientStock) {
-    Alert.alert(
-      "Stock unavailable",
-      `${insufficientStock.product.name} has insufficient stock.`
-    );
-    return;
-  }
+      Alert.alert(
+        "Order placed successfully!",
+        `Your order ID is:\n${orderRef.id}`,
+        [
+          {
+            text: "Continue Shopping",
+            onPress: () => router.replace("/(tabs)"),
+          },
+        ]
+      );
+    } catch (error) {
+      console.error("COD order error:", error);
+      Alert.alert("Order failed", "Unable to place your order. Please try again.");
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
 
-  try {
-    setPlacingOrder(true);
+  // Razorpay online payment flow
+  const handleRazorpayPayment = async () => {
+    if (!validateCheckout()) return;
 
-    const orderItems = items.map((item) => ({
-      productId: item.product.id,
-      productName: item.product.name,
-      sku: item.product.sku,
-      quantity: item.quantity,
-      unitPrice: item.product.retailPrice,
-      subtotal: item.product.retailPrice * item.quantity,
-    }));
+    if (!API_URL) {
+      Alert.alert("Configuration error", "Payment server URL is missing.");
+      return;
+    }
 
-    const order = {
-      userId: auth.currentUser.uid,
-      customerName: name.trim(),
-      phone: phone.trim(),
-      address: address.trim(),
-      city: city.trim(),
-      pincode: pincode.trim(),
-      items: orderItems,
-      totalAmount,
-      orderStatus: "placed",
-      paymentMethod: "Cash on Delivery",
-      paymentStatus: "pending",
-      createdAt: serverTimestamp(),
-    };
+    try {
+      setPlacingOrder(true);
 
-    const orderRef = await addDoc(
-      collection(db, "orders"),
-      order
-    );
+      const user = auth.currentUser!;
+      const token = await user.getIdToken();
 
-    useCartStore.getState().clearCart();
-
-    Alert.alert(
-      "Order placed successfully!",
-      `Your order ID is:\n${orderRef.id}`,
-      [
+      // Create Razorpay order securely on the backend.
+      const createResponse = await fetch(
+        `${API_URL}/api/payments/create-order`,
         {
-          text: "Continue Shopping",
-          onPress: () => router.replace("/(tabs)"),
-        },
-      ]
-    );
-  } catch (error) {
-    console.error("Order placement error:", error);
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            customerName: name.trim(),
+            phone: phone.trim(),
+            address: address.trim(),
+            city: city.trim(),
+            pincode: pincode.trim(),
+            items: items.map((item) => ({
+              productId: item.product.id,
+              quantity: item.quantity,
+            })),
+          }),
+        }
+      );
 
-    Alert.alert(
-      "Order failed",
-      "Unable to place your order. Please try again."
-    );
-  } finally {
-    setPlacingOrder(false);
-  }
-};
+      const orderData = await parseApiResponse(
+        createResponse,
+        "Create Order API"
+      );
+
+      // Open Razorpay's native checkout.
+      const paymentResult = await RazorpayCheckout.open({
+        key: orderData.keyId,
+        amount: orderData.amount,
+        currency: orderData.currency,
+        name: "Califnco",
+        description: "Water purifier products",
+        order_id: orderData.razorpayOrderId,
+        prefill: {
+          name: name.trim(),
+          contact: phone.trim(),
+          email: user.email || "",
+        },
+        theme: {
+          color: "#087E8B",
+        },
+      });
+
+      // Verify payment signature on the backend.
+      const verifyResponse = await fetch(
+        `${API_URL}/api/payments/verify`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            orderDocId: orderData.orderDocId,
+            razorpay_order_id: paymentResult.razorpay_order_id,
+            razorpay_payment_id: paymentResult.razorpay_payment_id,
+            razorpay_signature: paymentResult.razorpay_signature,
+          }),
+        }
+      );
+
+      const verifyData = await parseApiResponse(
+        verifyResponse,
+        "Verify Payment API"
+      );
+
+      if (!verifyData.success) {
+        throw new Error(verifyData.error || "Payment verification failed.");
+      }
+
+      // Clear cart only after server-side payment verification.
+      useCartStore.getState().clearCart();
+
+      Alert.alert(
+        "Payment successful!",
+        `Your order ID is:\n${orderData.orderDocId}`,
+        [
+          {
+            text: "Continue Shopping",
+            onPress: () => router.replace("/(tabs)"),
+          },
+        ]
+      );
+    } catch (error: any) {
+      console.error("Razorpay payment error:", error);
+
+      const message =
+        error?.description ||
+        error?.message ||
+        "Payment could not be completed.";
+
+      Alert.alert("Payment not completed", message);
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
 
   if (items.length === 0) {
     return (
@@ -217,15 +360,27 @@ export default function CheckoutScreen() {
         </Text>
       </View>
 
-     <TouchableOpacity
-        style={styles.button}
+      <Text style={styles.subtitle}>Payment Method</Text>
+
+      <TouchableOpacity
+        style={[styles.button, styles.onlineButton]}
+        onPress={handleRazorpayPayment}
+        disabled={placingOrder}
+      >
+        <Text style={styles.buttonText}>
+          {placingOrder ? "Processing..." : "Pay Online (Razorpay)"}
+        </Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[styles.button, styles.codButton]}
         onPress={handleContinue}
         disabled={placingOrder}
-        >
+      >
         <Text style={styles.buttonText}>
-            {placingOrder ? "Placing Order..." : "Place Order (COD)"}
+          {placingOrder ? "Processing..." : "Place Order (Cash on Delivery)"}
         </Text>
-     </TouchableOpacity>
+      </TouchableOpacity>
     </ScrollView>
   );
 }
@@ -311,11 +466,17 @@ const styles = StyleSheet.create({
     color: "#087E8B",
   },
   button: {
-    backgroundColor: "#087E8B",
     padding: 17,
     borderRadius: 10,
     alignItems: "center",
-    marginTop: 24,
+    marginTop: 12,
+    marginBottom: 8,
+  },
+  onlineButton: {
+    backgroundColor: "#087E8B",
+  },
+  codButton: {
+    backgroundColor: "#34444D",
     marginBottom: 35,
   },
   buttonText: {

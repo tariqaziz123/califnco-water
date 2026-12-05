@@ -34,7 +34,7 @@ export default function OrdersScreen() {
 
         const snapshot = await getDocs(q);
 
-        const orderList = snapshot.docs.map((doc) => ({
+        const orderList: any[] = snapshot.docs.map((doc) => ({
           id: doc.id,
           ...doc.data(),
         }));
